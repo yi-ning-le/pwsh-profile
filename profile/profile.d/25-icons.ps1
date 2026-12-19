@@ -1,3 +1,3 @@
 # ---- Terminal-Icons (load on demand) ----
-# ls/l/ll/la/lt are handled by lsd --icon always; run icons manually when Get-ChildItem icons are needed.
+# lsd handles listing icons. Run icons manually for Get-ChildItem icons.
 function icons { Import-Module Terminal-Icons -Global }

@@ -56,9 +56,8 @@ $checks = [ordered]@{
     NoFzfInit = $content -notmatch 'PSFzf|Invoke-Fzf|Set-PsFzfOption'
     DirectLsd = $content -match '(?s)function\s+ls\s*\{.*?\blsd\b'
     DirectBat = $content -match '(?s)function\s+cat\s*\{.*?\bbat\b'
-    DirectRg = $content -match '(?s)function\s+grep\s*\{.*?\brg\b'
-    DirectFd = $content -match '(?s)function\s+find\s*\{.*?\bfd\b'
-    DirectSd = $content -match '(?s)function\s+sdr\s*\{.*?\bsd\b'
+    DirectRg = $content -match '(?m)^Set-Alias\s+grep\s+rg\b'
+    DirectFd = $content -match '(?m)^Set-Alias\s+find\s+fd\b'
     NoGitInternalRefParsing = $content -notmatch '\.git[\\/](HEAD|refs)'
     NoLegacyScriptState = $content -notmatch '\$script:__[A-Za-z0-9_]+'
     NoGlobalInternalState = $content -notmatch '\$global:__(Async|LeanPrompt|Pwsh)[A-Za-z0-9_]*'
@@ -212,10 +211,12 @@ function Measure-PwshStartup {
 $oldLocalAppData = $env:LOCALAPPDATA
 $oldPath = $env:PATH
 $oldJrunPath = $env:PWSH_JRUN_PATH
+$oldAutomation = $env:PWSH_PROFILE_AUTOMATION
 $testRoot = Join-Path ([System.IO.Path]::GetTempPath()) "pwsh-profile-test-$PID"
 $env:PWSH_PROFILE_SOURCE = $profileSource
 
 try {
+    $env:PWSH_PROFILE_AUTOMATION = $null
     $env:LOCALAPPDATA = Join-Path $testRoot 'LocalAppData'
     New-Item -ItemType Directory -Force -Path $env:LOCALAPPDATA | Out-Null
     $jrunSource = Join-Path $profilePartsDir 'job-runner'
@@ -249,6 +250,13 @@ try {
         -SourceDirectory $jrunSource `
         -OutputPath $env:PWSH_JRUN_PATH `
         -TargetDirectory $jrunTarget
+
+    foreach ($test in 'session', 'automation', 'streams', 'utilities', 'npm-routing', 'jrun-streams') {
+        $testArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot "test-$test.ps1"))
+        if ($test -eq 'session') { $testArgs += '-NoExit' } # Script argument, not a host flag.
+        Invoke-PwshChecked -Name $test -Arguments $testArgs
+        Write-Host "[PASS] $test"
+    }
 
     $failingInteractiveProfile = Join-Path $testRoot 'failing-interactive-profile.ps1'
     Set-Content -LiteralPath $failingInteractiveProfile -Value "throw 'interactive profile smoke failure'"
@@ -295,10 +303,10 @@ $expectedFunctions = @(
     'icons'
     'ls', 'l', 'll', 'la', 'lt'
     'pwd', 'mkdir', '..', '...', '....'
-    'g', 'gst', 'gss', 'ga', 'gaa', 'gco', 'gcb', 'gb', 'gc', 'gcmsg', 'gca'
+    'gst', 'gss', 'ga', 'gaa', 'gco', 'gcb', 'gb', 'gc', 'gcmsg', 'gca'
     'gp', 'gl', 'gf', 'gd', 'gds', 'glog', 'gloga'
-    'cat', 'grep', 'find'
-    'which', 'whereis', 'touch', 'mkcd', 'head', 'tail', 'sdr'
+    'cat'
+    'which', 'whereis', 'touch', 'mkcd', 'head', 'tail'
     'export', 'env', 'open', 'df', 'Update-Path'
 )
 $optionalFunctions = 'TabExpansion2', 'npm', 'npx', 'ssh', 'Reset-Terminal'
@@ -309,7 +317,7 @@ if ($missingFunctions.Count -or $unexpectedFunctions.Count) {
     throw "module function surface mismatch: missing=[$($missingFunctions -join ',')] unexpected=[$($unexpectedFunctions -join ',')]"
 }
 $actualAliases = @($module.ExportedAliases.Keys | Sort-Object)
-if (($actualAliases -join ',') -cne 'refreshenv,vim,xdg-open') {
+if (($actualAliases -join ',') -cne 'find,g,grep,refreshenv,vim,xdg-open') {
     throw "module alias surface mismatch: [$($actualAliases -join ',')]"
 }
 if (-not (Test-Path function:\reload)) { throw 'entry profile did not install the reload bridge' }
@@ -324,25 +332,6 @@ if ($leakedEntryVariables.Count) {
     throw "profile leaked entry variables: [$($leakedEntryVariables.Name -join ',')]"
 }
 
-$sdrRoot = Join-Path $env:LOCALAPPDATA 'sdr-smoke'
-$sdrFile = Join-Path $sdrRoot 'input.txt'
-New-Item -ItemType Directory -Force -Path $sdrRoot | Out-Null
-Set-Content -LiteralPath $sdrFile -NoNewline -Value 'alpha. alphaX'
-sdr 'alpha.' 'beta$1' $sdrFile
-if ((Get-Content -LiteralPath $sdrFile -Raw) -cne 'beta$1 alphaX') { throw 'sdr literal replacement failed' }
-Set-Content -LiteralPath $sdrFile -NoNewline -Value 'name_v1'
-sdr -Regex '(\w+)_v1' '${1}_v2' $sdrFile
-if ((Get-Content -LiteralPath $sdrFile -Raw) -cne 'name_v2') { throw 'sdr regex replacement failed' }
-Set-Content -LiteralPath $sdrFile -NoNewline -Value 'keep'
-try {
-    sdr 'keep' 'changed' $sdrFile (Join-Path $sdrRoot 'missing.txt') 2>$null
-    throw 'sdr accepted an rg search error'
-}
-catch {
-    if ($_.Exception.Message -eq 'sdr accepted an rg search error') { throw }
-}
-if ((Get-Content -LiteralPath $sdrFile -Raw) -cne 'keep') { throw 'sdr modified files after an rg search error' }
-
 if (& $module { $script:State.Session.IsInteractive }) { throw 'redirected command session was classified as interactive' }
 if ($module.ExportedFunctions.ContainsKey('ssh') -or $module.ExportedFunctions.ContainsKey('Reset-Terminal')) {
     throw 'terminal recovery wrappers loaded in a batch command session'
@@ -352,7 +341,7 @@ if (Test-Path function:\__PwshZshDefaultTabExpansion2) { throw 'completion profi
 if (Get-EventSubscriber -SourceIdentifier 'PowerShell.OnIdle' -ErrorAction SilentlyContinue) {
     throw 'completion prewarm was registered in a batch command session'
 }
-if (-not (Test-Path function:\prompt) -or -not (Test-Path function:\icons) -or -not (Test-Path function:\grep)) {
+if (-not (Test-Path function:\prompt) -or -not (Test-Path function:\icons) -or -not (Test-Path alias:\grep)) {
     throw 'non-interactive profile parts did not finish loading'
 }
 
@@ -723,7 +712,7 @@ $module = Get-Module PwshProfile -ErrorAction Stop
 if (& $module { $script:State.Session.IsInteractive }) { throw 'file session was classified as interactive' }
 if (Test-Path function:\Invoke-PwshCompletionAction) { throw 'PSReadLine profile part loaded in a file session' }
 if (Test-Path function:\__PwshZshDefaultTabExpansion2) { throw 'completion profile part loaded in a file session' }
-if (-not (Test-Path function:\prompt) -or -not (Test-Path function:\grep)) { throw 'base profile parts did not load in a file session' }
+if (-not (Test-Path function:\prompt) -or -not (Test-Path alias:\grep)) { throw 'base profile parts did not load in a file session' }
 '@
     Invoke-PwshChecked -Name 'BatchFileGateSmoke' -Arguments @('-NoLogo', '-NoProfile', '-File', $batchGateFile)
 
@@ -1746,6 +1735,11 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $env:PATH = $env:PWSH_WINGET_PATH
 
+$report = @(& $env:PWSH_WINGET_SCRIPT -CheckOnly)
+if ((Test-Path $env:PWSH_WINGET_LOG) -or -not ($report | Where-Object Id -eq 'sharkdp.fd')) {
+    throw 'Dependency check must report fd without running winget'
+}
+
 $message = ''
 try { & $env:PWSH_WINGET_SCRIPT *> $null }
 catch { $message = $_.Exception.Message }
@@ -2592,6 +2586,9 @@ exit 0
 
     Measure-PwshStartup -Name 'NoProfile' -Arguments @('-NoLogo', '-NoProfile', '-Command', '$null') -SampleCount $Runs
     Measure-PwshStartup -Name 'BatchSourceProfile' -Arguments @('-NoLogo', '-NoProfile', '-File', $profileSource) -SampleCount $Runs
+    $env:PWSH_PROFILE_AUTOMATION = '1'
+    Measure-PwshStartup -Name 'Automation' -Arguments @('-NoLogo', '-NoProfile', '-File', $profileSource) -SampleCount $Runs
+    $env:PWSH_PROFILE_AUTOMATION = $null
     if ($InteractiveRuns -gt 0) {
         Measure-PwshStartup -Name 'InteractiveSourceProfile' `
             -Arguments @('-NoLogo', '-NoProfile', '-NoExit', '-Command', $interactiveCommand) `
@@ -2599,6 +2596,7 @@ exit 0
     }
 }
 finally {
+    $env:PWSH_PROFILE_AUTOMATION = $oldAutomation
     $env:LOCALAPPDATA = $oldLocalAppData
     $env:PATH = $oldPath
     if ($null -eq $oldJrunPath) { Remove-Item Env:PWSH_JRUN_PATH -ErrorAction SilentlyContinue }
