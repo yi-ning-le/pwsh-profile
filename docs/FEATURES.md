@@ -21,17 +21,19 @@ The following parts load in every supported session:
 
 - `15-job-object.ps1`: `jrun`, native command resolution, and discovery of the helper built by the installer.
 - `20-node.ps1`: the `npm` and `npx` wrappers that run npm's CLI through `mise` and the job runner.
-- `10-prompt.ps1`: prompt rendering, project-path logic, async status caches, and background process helpers.
 - `25-icons.ps1`: the on-demand Terminal-Icons helper.
 - `50-aliases.ps1`: navigation shortcuts, Git aliases, and direct modern CLI wrappers.
 - `60-utils.ps1`: Unix-style helper functions.
 
+`10-prompt.ps1` supplies the classic prompt and background helpers. Set `PWSH_PROFILE_AUTOMATION=1` before launching an agent shell to skip this part and all interactive parts, even on a PTY. The automation startup benchmark measures this mode.
+
 The following parts load only in an interactive, unredirected `ConsoleHost` session:
 
 - `30-psreadline.ps1`: PSReadLine options, key bindings, and accepted-command tracking.
+- `35-terminal.ps1`: SSH terminal recovery and manual reset.
 - `40-completion.ps1`: path completion, interrupt handling, Carapace integration, and Git-aware path completion.
 
-Interactive detection includes an unredirected `pwsh -NoExit -Command ...` session. Redirected command and file sessions remain non-interactive even when `-NoExit` is present.
+Interactive detection includes an unredirected `pwsh -NoExit -Command ...` session. Redirection or an explicit `-NonInteractive` suppresses these parts. A script argument named `-NoExit` has no effect on the host mode.
 
 Each profile part is dot-sourced independently. A missing or failed part produces a warning without preventing later parts from loading.
 
@@ -287,6 +289,8 @@ Node.js is provided by `mise` shims on the user `PATH`, so `node`, `npx`, and fr
 
 `npm` and `npx` are wrapped. Each call asks `mise x -- node -p process.execPath` for the Node installation that applies to the current directory (mise installs a pinned version on demand), then runs that installation's `npm-cli.js` or `npx-cli.js` through `mise x -- node`. The `npm.cmd` and `npx.cmd` batch wrappers are never used, so no `cmd.exe` batch layer sits between Ctrl+C and node and the `Terminate batch job (Y/N)?` prompt does not appear. `npm run`, `npm run-script`, and every `npx` invocation execute under the Job Object runner; other `npm` commands invoke the CLI directly.
 
+The wrapper recognizes common options before the subcommand, including `npm --prefix app run build` and `npm -w web run-script test`. For less common options that take a value, prefer `--key=value` to keep the subcommand unambiguous. Quote a literal separator when forwarding flags, for example `npm run test '--' --watch`.
+
 For the duration of a wrapped call, `npm_config_script_shell` points at Git Bash (`bin\bash.exe`, located from `git.exe`) and `MSYS_NO_PATHCONV=1` disables MSYS argument path conversion, so POSIX-style `package.json` scripts run unchanged and `/path` arguments reach tools intact. Both variables are restored afterwards, and an `npm_config_script_shell` value that already exists in the session is respected. `PWSH_MISE_PATH` overrides the `mise` executable, mirroring `PWSH_JRUN_PATH`.
 
 ### Native process-tree runner
@@ -303,7 +307,7 @@ The Rust 2024 helper uses direct `windows-sys` bindings and a static MSVC CRT. `
 
 ### Directory Listing
 
-These functions call `lsd` directly and always enable icons:
+These functions call `lsd` directly. Interactive listings enable icons. Batch sessions, pipelines, and explicit output redirection default to no color or icons. For script capture inside an interactive session, use `lsd --icon never --color never` or `Get-ChildItem` for objects.
 
 | Command | Behavior |
 |---|---|
@@ -346,16 +350,16 @@ There is intentionally no fallback when `lsd` is missing.
 | `glog` | `git log --oneline --graph --decorate` |
 | `gloga` | `git log --oneline --graph --decorate --all` |
 
-All extra arguments are forwarded.
+`g` aliases Git directly. The other shortcuts forward pipeline input and arguments through functions. Quote a literal `'--'` separator so PowerShell passes it to the function. The profile restores the previous `gc`, `gcb`, `gp`, and `gl` aliases on unload.
 
 ### Modern CLI Wrappers
 
-- `cat` calls `bat --paging=never` and uses the OneHalfDark theme.
+- `cat` calls `bat --paging=never` and defaults to OneHalfDark if `BAT_THEME` is unset.
 - `grep` calls `rg` directly.
 - `find` calls `fd` directly. Note that `fd` uses `fd <pattern> [path]` syntax, not GNU find expressions, and the wrapper also shadows the unrelated Windows `find.exe`.
 - PowerShell's `curl` and `wget` aliases are removed so command resolution can reach real executables.
 
-`lsd`, `bat`, `rg`, `fd`, and `sd` are direct dependencies. Their wrappers intentionally fail visibly when the dependency is missing.
+`lsd`, `bat`, `rg`, and `fd` are direct dependencies. Their wrappers intentionally fail visibly when the dependency is missing.
 
 ### Unix-Style Helpers
 
@@ -365,19 +369,20 @@ All extra arguments are forwarded.
 | `whereis` | Show every application, alias, or function matching each name |
 | `touch` | Create missing files or update timestamps |
 | `head` | Read the first `N` lines from files or pipeline input |
-| `tail` | Read the last `N` lines; `-f` follows a file |
-| `sdr` | Replace `Old` with `New` in every file `rg` matches, via `sd`; literal by default, `-Regex` enables Rust regex with `${1}` captures; extra arguments limit the search paths |
-| `export` | Set process environment variables from `NAME=value` arguments |
-| `env` | Print environment variables as `NAME=value` |
+| `tail` | Read the last `N` lines per file or the last `N` pipeline objects. `-f` follows a single file |
+| `export` | Set process environment variables with `NAME=value`. A bare name preserves its value |
+| `env` | Print environment variables as `NAME=value` with no arguments. Arguments cause an error before any variables are printed |
 | `open` | Open paths with the Windows default application |
 | `xdg-open` | Alias for `open` |
 | `vim` | Alias for the `vim.exe` bundled with Git for Windows |
 | `df` | Show mounted drive volumes |
 | `refreshenv` | Rebuild the process PATH from machine and user registry values |
-| `reload` | Refresh PATH and dot-source the installed profile again |
+| `reload` | Refresh PATH and dot-source the installed profile again. `-KeepPath` skips the refresh |
 | `icons` | Load Terminal-Icons on demand |
 
 ## Dependencies
+
+Run `.\packages\winget.ps1 -CheckOnly` to check executable resolution without installing packages. This checks PATH availability only. It does not verify package versions or project-specific Node installations.
 
 Use current stable releases; the dated version snapshot is maintained in the [README requirements](../README.md#requirements) to avoid duplicating version numbers here.
 
@@ -389,7 +394,6 @@ Required commands:
 - `bat`
 - ripgrep (`rg`)
 - `fd`
-- `sd`
 - `mise`
 - Carapace
 - Rust MSVC toolchain (`cargo`), required while installing the profile and running the standard validation suite
@@ -498,7 +502,7 @@ The batch benchmark launches the repository source profile with `-NoProfile`; it
 The repository tests and agent policy protect these decisions:
 
 - Preserve the p10k classic-inspired prompt appearance unless deliberately changed.
-- Keep `ls`, `cat`, `grep`, `find`, and `sdr` as direct `lsd`, `bat`, `rg`, `fd`, and `sd` integrations without fallback implementations.
+- Keep `ls`, `cat`, `grep`, and `find` as direct `lsd`, `bat`, `rg`, and `fd` integrations without fallback implementations.
 - Keep interactive-only code out of redirected and ordinary batch sessions.
 - Keep async updater scripts readable and source-controlled.
 - Use Git plumbing for ref identity instead of parsing Git internal files.

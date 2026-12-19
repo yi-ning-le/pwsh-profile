@@ -2,10 +2,21 @@
 
 This repo contains a personal PowerShell profile. Treat the `profile/` tree as the source of truth; `profile/Microsoft.PowerShell_profile.ps1` is the entrypoint and `profile/profile.d` contains the installable parts.
 
+## Design philosophy
+
+Preserve Unix muscle memory for people and make command execution predictable for agents. Treat both as first-class users of the same Windows-native PowerShell 7 profile.
+
+- Use Linux Zsh, Oh My Zsh, and Powerlevel10k Classic as references for navigation, completion, history, prompt responsiveness, and interruption. Check what happens after a keystroke as well as what appears on screen.
+- Keep presentation separate from execution. Check session flags, pipeline use, and redirection before adding decoration, prompting, paging, or changing terminal state. Agents can use a PTY too.
+- Preserve argument boundaries, pipeline input, output types, diagnostic streams, and exit status across wrappers. Distinguish an empty result from an execution error. Document intentional differences from the underlying tool.
+- Keep unattended calls quiet and bounded. Scope temporary environment changes to the call and account for child processes on cancellation.
+- Preserve PowerShell object pipelines and native Windows behavior. Familiar command names do not imply Bash syntax, POSIX compliance, or GNU option compatibility. Document the actual command and its semantics.
+- Review changes against both interactive and automated workflows. Add regression coverage for affected behavior, including redirected or piped calls and failure paths where relevant.
+
 ## Rules
 
 - Preserve the current p10k classic-inspired prompt appearance unless explicitly asked to change it.
-- Preserve the direct dependency policy: `ls`/`cat`/`grep`/`find`/`sdr` call `lsd`/`bat`/`rg`/`fd`/`sd` directly and should not gain fallback behavior.
+- Preserve the direct dependency policy: `ls`/`cat`/`grep`/`find` call `lsd`/`bat`/`rg`/`fd` directly and should not gain fallback behavior.
 - Do not reintroduce `zoxide`, `fzf`, or `PSFzf` unless explicitly requested.
 - Keep interactive-only features gated to interactive ConsoleHost sessions, including `-NoExit -Command` sessions.
 - Keep async prompt updater scripts in `profile/profile.d/prompt-updaters` readable and source-controlled; do not move them back into generated cache scripts or large here-strings in `10-prompt.ps1`.

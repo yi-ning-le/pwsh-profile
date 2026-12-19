@@ -6,9 +6,19 @@
 function which {
     param([Parameter(Mandatory, ValueFromRemainingArguments)][string[]]$Name)
     foreach ($n in $Name) {
-        $c = Get-Command $n -ErrorAction SilentlyContinue
-        if ($c) { if ($c.Source) { $c.Source } else { "$($c.Name): $($c.CommandType)" } }
-        else { Write-Host "which: ${n}: not found" -ForegroundColor Yellow }
+        $c = Get-Command -Name ([WildcardPattern]::Escape($n)) -ErrorAction SilentlyContinue
+        if (-not $c) {
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new(
+                [System.Management.Automation.CommandNotFoundException]::new("which: ${n}: not found"),
+                'CommandNotFound', 'ObjectNotFound', $n))
+            continue
+        }
+        switch ($c.CommandType) {
+            'Application'    { $c.Source }
+            'ExternalScript' { $c.Source }
+            'Alias'          { "$($c.Name): Alias -> $($c.Definition)" }
+            default          { "$($c.Name): $($c.CommandType)" }
+        }
     }
 }
 
@@ -48,42 +58,70 @@ function mkcd {
 
 # head / tail: usage head [-n N] [file]; pipeline ... | head; tail also supports -f follow
 function head {
-    param([int]$n = 10, [Parameter(ValueFromRemainingArguments)][string[]]$Path)
-    if ($Path) { foreach ($p in $Path) { Get-Content -LiteralPath $p -TotalCount $n } }
-    else { $input | Select-Object -First $n }
+    [CmdletBinding(PositionalBinding = $false, DefaultParameterSetName = 'Pipeline')]
+    param(
+        [ValidateRange(0, [int]::MaxValue)][int]$n = 10,
+        [Parameter(ParameterSetName = 'Files', Position = 0, ValueFromRemainingArguments)][string[]]$Path,
+        [Parameter(ParameterSetName = 'Pipeline', ValueFromPipeline)][AllowNull()][object]$InputObject
+    )
+    begin {
+        $selector = $null
+        if ($Path) {
+            foreach ($p in $Path) { Get-Content -LiteralPath $p -TotalCount $n }
+        }
+        elseif ($MyInvocation.ExpectingInput) {
+            # Let Select-Object stop the upstream producer as soon as N items arrive.
+            $selector = { Select-Object -First $n }.GetSteppablePipeline()
+            $selector.Begin($PSCmdlet)
+        }
+    }
+    process { if ($selector) { $selector.Process($InputObject) } }
+    end { if ($selector) { $selector.End() } }
+    clean { if ($selector) { $selector.Clean() } }
 }
 function tail {
-    param([int]$n = 10, [switch]$f, [Parameter(ValueFromRemainingArguments)][string[]]$Path)
-    if ($Path) { Get-Content -LiteralPath $Path[0] -Tail $n -Wait:$f }
-    else { $input | Select-Object -Last $n }
-}
-
-# sdr: search-and-replace across every file that rg matches, using sd (literal by default, -Regex for patterns)
-#   sdr 'OldName' 'NewName'            # whole tree from the current directory
-#   sdr -Regex '(\w+)_v1' '${1}_v2' src # regex with Rust capture syntax, limited to src/
-function sdr {
+    [CmdletBinding(PositionalBinding = $false, DefaultParameterSetName = 'Pipeline')]
     param(
-        [Parameter(Mandatory, Position = 0)][string]$Old,
-        [Parameter(Mandatory, Position = 1)][string]$New,
-        [switch]$Regex,
-        [Parameter(ValueFromRemainingArguments)][string[]]$Path
+        [ValidateRange(0, [int]::MaxValue)][int]$n = 10,
+        [Parameter(ParameterSetName = 'Files')][switch]$f,
+        [Parameter(ParameterSetName = 'Files', Position = 0, ValueFromRemainingArguments)][string[]]$Path,
+        [Parameter(ParameterSetName = 'Pipeline', ValueFromPipeline)][AllowNull()][object]$InputObject
     )
-    if (-not $Path) { $Path = @('.') }   # explicit path: without one rg reads stdin when it is not a terminal
-    $rgArgs = @('-l'); $sdArgs = @()
-    if (-not $Regex) { $rgArgs += '-F'; $sdArgs += '-F' }
-    $files = @(rg @rgArgs -- $Old @Path)
-    if ($global:LASTEXITCODE -notin 0, 1) { throw "rg failed with exit code $global:LASTEXITCODE" }
-    if ($files.Count) { sd @sdArgs -- $Old $New @files }
+    begin {
+        $selector = $null
+        if ($f -and $Path.Count -ne 1) { throw 'tail -f requires exactly one file' }
+        if ($Path) {
+            foreach ($p in $Path) { Get-Content -LiteralPath $p -Tail $n -Wait:$f }
+        }
+        elseif ($MyInvocation.ExpectingInput) {
+            $selector = { Select-Object -Last $n }.GetSteppablePipeline()
+            $selector.Begin($PSCmdlet)
+        }
+    }
+    process { if ($selector) { $selector.Process($InputObject) } }
+    end { if ($selector) { $selector.End() } }
+    clean { if ($selector) { $selector.Clean() } }
 }
 
 # export NAME=value: set environment variables (like bash export)
 function export {
     param([Parameter(Mandatory, ValueFromRemainingArguments)][string[]]$Assignment)
-    foreach ($a in $Assignment) { $k, $v = $a -split '=', 2; Set-Item -Path "env:$k" -Value $v }
+    foreach ($a in $Assignment) {
+        if ($a -cnotmatch '\A[A-Za-z_][A-Za-z0-9_]*(?:=|\z)') { throw 'export expects NAME or NAME=value' }
+    }
+    foreach ($a in $Assignment) {
+        # PowerShell environment variables are already exported to child processes.
+        if (-not $a.Contains('=')) { continue }
+        $k, $v = $a -split '=', 2
+        Set-Item -LiteralPath "env:$k" -Value $v
+    }
 }
 
 # env: list all environment variables (NAME=value)
-function env { Get-ChildItem Env: | ForEach-Object { "$($_.Name)=$($_.Value)" } }
+function env {
+    if ($args.Count) { throw 'env only lists variables and accepts no arguments' }
+    Get-ChildItem Env: | ForEach-Object { "$($_.Name)=$($_.Value)" }
+}
 
 # open / xdg-open: open files or directories with the default app (open . = current directory)
 function open { param([Parameter(ValueFromRemainingArguments)][string[]]$Path) if ($Path) { Invoke-Item -Path $Path } else { Invoke-Item . } }

@@ -9,7 +9,7 @@ try {
             $currentAlias = Get-Alias -Name $entry.Key -ErrorAction SilentlyContinue
             $currentFunction = Get-Command -Name $entry.Key -CommandType Function -ErrorAction SilentlyContinue |
                 Select-Object -First 1
-            if ($currentAlias -or ($currentFunction -and $currentFunction.ModuleName -cne 'PwshProfile')) {
+            if (($currentAlias -and $currentAlias.ModuleName -cne 'PwshProfile') -or ($currentFunction -and $currentFunction.ModuleName -cne 'PwshProfile')) {
                 continue
             }
             Set-Alias -Name $entry.Key -Value $entry.Value.Definition -Description $entry.Value.Description `
@@ -27,7 +27,8 @@ try {
     } $restoreProfileCallerState
     $escapedProfileEntryPath = $PSCommandPath.Replace("'", "''")
     $reloadScript = [scriptblock]::Create(@"
-Update-Path
+param([switch] `$KeepPath)
+if (-not `$KeepPath) { Update-Path }
 . '$escapedProfileEntryPath'
 Write-Host 'env + profile reloaded.' -ForegroundColor Green
 "@)

@@ -1,8 +1,16 @@
 # PowerShell Profile
 
-A fast personal PowerShell profile for Windows / PowerShell 7.
+**Unix-like ergonomics, agent-friendly execution.** A personal PowerShell 7 profile for Windows.
 
-This repo keeps the profile portable without hiding missing dependencies. Modern CLI tools such as `lsd`, `bat`, `rg`, `fd`, and `sd` are explicit requirements; if they are not installed, the related commands should fail visibly.
+## Design goals
+
+For people, the reference is Zsh on Linux with Oh My Zsh and Powerlevel10k Classic. The goal is to keep familiar keystrokes and behavior when navigating directories, completing paths, recalling history, reading Git status, and interrupting a command.
+
+For agents and scripts, the goal is predictable execution with minimal output noise. Commands should accept piped input where supported, keep diagnostics separate from results, preserve arguments and exit status, and allow cancellation without leaving child processes behind. An agent may also run in a terminal, so automation needs to work beyond batch sessions.
+
+PowerShell syntax, object pipelines, and Windows process management remain native. Familiar names are shortcuts to specific tools, with no promise of POSIX or GNU compatibility. For example, use `find 'README' .` for an `fd` pattern search. GNU `find . -name README` uses a different argument order and expression language. In scripts, prefer explicit tool names and machine-readable formats such as `git status --porcelain=v1`.
+
+This repo keeps the profile portable without hiding missing dependencies. Modern CLI tools such as `lsd`, `bat`, `rg`, and `fd` are explicit requirements; if they are not installed, the related commands should fail visibly.
 
 See [Feature Reference](docs/FEATURES.md) for a detailed description of runtime behavior, key bindings, completion, background refresh, installation, and validation.
 
@@ -21,13 +29,12 @@ See [Feature Reference](docs/FEATURES.md) for a detailed description of runtime 
 - Node.js comes from `mise` shims on `PATH`; the profile wraps `npm` and `npx` to run npm's CLI through `mise x -- node` instead of the `.cmd` batch wrappers, with `npm run` and `npx` under the Job Object runner and npm scripts in Git Bash.
 - `jrun` keeps native commands in the current Windows console while a Job Object contains their process tree. The suspended root process joins the Job atomically during creation, so an abrupt `jrun` exit cannot strand it. The first Ctrl+C allows up to three seconds for graceful shutdown; a second Ctrl+C or the deadline terminates the tree and returns 130. `npm run`, `npm run-script`, and `npx` use it automatically.
 - Oh-my-zsh-style git aliases and directory navigation shortcuts.
-- Unix muscle-memory helpers such as `which`, `whereis`, `touch`, `mkcd`, `head`, `tail`, `sdr`, `export`, `env`, `open`, `df`, `refreshenv`, `reload`, and `vim`.
+- Unix muscle-memory helpers such as `which`, `whereis`, `touch`, `mkcd`, `head`, `tail`, `export`, `env`, `open`, `df`, `refreshenv`, `reload`, and `vim`.
 - Direct modern CLI wrappers:
   - `ls`, `l`, `ll`, `la`, `lt` use `lsd`.
   - `cat` uses `bat`.
   - `grep` uses `rg`.
   - `find` uses `fd`.
-  - `sdr` runs `sd` over every file `rg` matches for tree-wide find-and-replace.
 - PowerShell's default `curl` / `wget` aliases are removed so real executables resolve from `PATH`.
 
 ## Project Structure
@@ -160,14 +167,22 @@ g gst gss ga gaa gco gcb gb gc gcmsg gca gp gl gf gd gds glog gloga
 Utility helpers:
 
 ```powershell
-which whereis touch mkcd head tail sdr export env open xdg-open df refreshenv reload icons vim
+which whereis touch mkcd head tail export env open xdg-open df refreshenv reload icons vim
 ```
 
-`icons` loads Terminal-Icons on demand. Normal directory listing uses `lsd --icon always`, so Terminal-Icons is not loaded during startup.
+`icons` loads Terminal-Icons on demand. Direct interactive listings keep their icons. Piped listings and batch sessions default to plain output.
+
+## Agent and script usage
+
+- Set `PWSH_PROFILE_AUTOMATION=1` in the child process environment before starting PowerShell to skip the custom prompt, PSReadLine setup, terminal wrappers, and completion even on a PTY. Commands remain available. Keep this setting local to the agent launcher so normal terminals retain the classic prompt.
+- `grep`, `find`, and `g` resolve directly to `rg`, `fd`, and `git`. Use `$LASTEXITCODE` immediately after a native call for the exact code. For example, `rg` returns 1 for no matches and 2 for an error. End a `pwsh -Command` script with `exit $LASTEXITCODE` when the caller needs that distinction.
+- Quote a literal argument separator in PowerShell functions, as in `npm run test '--' --watch`. Use full cmdlet names for `Get-Content`, `Get-Clipboard`, `Get-ItemProperty`, and `Get-Location` because `gc`, `gcb`, `gp`, and `gl` now invoke Git.
+- `env` lists environment variables and rejects arguments. Use `reload -KeepPath` to reload without replacing the current process PATH.
+- Run `.\packages\winget.ps1 -CheckOnly` to see which packaged executables resolve on PATH without installing anything.
 
 ## Requirements
 
-Use current stable releases. These are the latest versions checked on 2026-09-02, not minimum-version constraints or install pins:
+Use PowerShell 7.3 or later for pipeline cleanup blocks. The following versions were checked on 2026-09-02 and are not install pins.
 
 | Tool | Version |
 | --- | --- |
@@ -177,15 +192,12 @@ Use current stable releases. These are the latest versions checked on 2026-09-02
 | bat | 0.26.1 |
 | ripgrep (`rg`) | 15.2.0 |
 | fd | 10.5.0 |
-| sd | 1.1.0 |
 | mise | 2026.9.0 |
 | Node.js / npm | 26.8.1 / 11.19.0 |
 | Carapace | 1.7.3 |
 | Rustup / Rust MSVC | 1.29.1 / 1.98.0 |
 
 Select the latest Node.js release globally with `mise use -g node@latest`. The Rust MSVC toolchain (`cargo`) is only needed to compile `jrun` during installation and run its Rust tests during validation.
-
-`sd` 1.1.0 still prints `sd 1.0.0` from `sd --version` because that release retained `version = "1.0.0"` in its Cargo package metadata; verify the installed package or release version instead.
 
 Optional:
 
@@ -215,7 +227,7 @@ To skip permanent backups (rollback protection is still used during installation
 .\packages\winget.ps1
 ```
 
-The winget script installs Git, lsd, bat, ripgrep, fd, sd, mise, Carapace, and Rustup using exact package IDs without version pins, so winget selects the highest version in its source. It stops at the first failed package and reports its ID and native exit code. Review the package list before running it on a new machine.
+The winget script installs Git, lsd, bat, ripgrep, fd, mise, Carapace, and Rustup using exact package IDs without version pins, so winget selects the highest version in its source. It stops at the first failed package and reports its ID and native exit code. Review the package list before running it on a new machine.
 
 ## Verify
 
@@ -247,5 +259,5 @@ Cached data includes async git status, async toolchain status, and generated Car
 
 - Keep startup and prompt paths fast.
 - Keep helper scripts readable; do not convert them to base64 blobs.
-- Do not add fallback implementations for `lsd`, `bat`, `rg`, `fd`, or `sd` unless the owner explicitly changes this policy.
+- Do not add fallback implementations for `lsd`, `bat`, `rg`, or `fd` unless the owner explicitly changes this policy.
 - Do not reintroduce `zoxide` or `fzf` unless they become actively used again.

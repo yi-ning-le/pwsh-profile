@@ -13,7 +13,7 @@ $script:State = @{
     }
 }
 
-foreach ($alias in @(Get-Alias -Name 'ls', 'pwd', 'cat', 'curl', 'wget' -ErrorAction SilentlyContinue)) {
+foreach ($alias in @(Get-Alias -Name 'ls', 'pwd', 'cat', 'curl', 'wget', 'gc', 'gp', 'gl', 'gcb', 'g', 'grep', 'find' -ErrorAction SilentlyContinue)) {
     $script:State.Resources.PriorAliases[$alias.Name] = @{
         Definition = $alias.Definition
         Description = $alias.Description
@@ -25,7 +25,7 @@ function Stop-PwshProfileRuntime {
     if ($script:State.Resources.Stopped) { return }
     $script:State.Resources.Stopped = $true
 
-    if (Get-Command Disable-LeanPromptAsyncRedraw -CommandType Function -ErrorAction SilentlyContinue) {
+    if ((Get-Command Disable-LeanPromptAsyncRedraw -CommandType Function -ErrorAction SilentlyContinue).ModuleName -eq 'PwshProfile') {
         Disable-LeanPromptAsyncRedraw
     }
 
@@ -51,14 +51,34 @@ function Stop-PwshProfileRuntime {
 
 $ExecutionContext.SessionState.Module.OnRemove = { Stop-PwshProfileRuntime }
 
-$script:State.Session.CommandLine = [Environment]::GetCommandLineArgs()
-$script:State.Session.IsBatch = [bool]($script:State.Session.CommandLine -match '(?i)^-(Command|c|File|f|EncodedCommand|ec)$')
-$script:State.Session.HasNoExit = [bool]($script:State.Session.CommandLine -match '(?i)^-(NoExit|noe)$')
+# Only host switches affect the session. Stop before script or command arguments.
+function Test-ProfileInteractiveHost {
+    param([string[]] $Arguments)
+    $noExit = $false
+    for ($i = 0; $i -lt $Arguments.Count; $i++) {
+        $arg = $Arguments[$i]
+        if ($arg -notmatch '^[-/]') { return $noExit }
+        $option = $arg.TrimStart('-', '/').ToLowerInvariant()
+        if ($option.StartsWith('noni')) { return $false }
+        if ($option.StartsWith('noe')) { $noExit = $true }
+        if ($option -in 'executionpolicy','ep','ex','inputformat','inp','outputformat','o','of',
+                'workingdirectory','wd','configurationname','config','settingsfile','windowstyle','w','custompipename') {
+            $i++
+            continue
+        }
+        if ($option -in 'cwa','ec','' -or 'commandwithargs'.StartsWith($option) -or
+            'file'.StartsWith($option) -or 'encodedcommand'.StartsWith($option)) { return $noExit }
+    }
+    return $true
+}
+
+$script:State.Session.Automation = -not $ForceInteractive -and $env:PWSH_PROFILE_AUTOMATION -eq '1'
 $script:State.Session.IsInteractive = $ForceInteractive -or (
+    -not $script:State.Session.Automation -and
     $Host.Name -eq 'ConsoleHost' -and
     -not [Console]::IsInputRedirected -and
     -not [Console]::IsOutputRedirected -and
-    (-not $script:State.Session.IsBatch -or $script:State.Session.HasNoExit)
+    (Test-ProfileInteractiveHost -Arguments ([Environment]::GetCommandLineArgs() | Select-Object -Skip 1))
 )
 if ($script:State.Session.IsInteractive) {
     $script:State.Resources.DefaultTabExpansion2 =
@@ -68,8 +88,8 @@ if ($script:State.Session.IsInteractive) {
 $profileParts = @(
     '15-job-object.ps1',
     '20-node.ps1',
-    '10-prompt.ps1',
     '25-icons.ps1'
+    if (-not $script:State.Session.Automation) { '10-prompt.ps1' }
     if ($script:State.Session.IsInteractive) {
         '30-psreadline.ps1'
         '35-terminal.ps1'
@@ -103,11 +123,11 @@ $publicFunctions = @(
     'icons'
     'ls', 'l', 'll', 'la', 'lt'
     'pwd', 'mkdir', '..', '...', '....'
-    'g', 'gst', 'gss', 'ga', 'gaa', 'gco', 'gcb', 'gb', 'gc', 'gcmsg', 'gca'
+    'gst', 'gss', 'ga', 'gaa', 'gco', 'gcb', 'gb', 'gc', 'gcmsg', 'gca'
     'gp', 'gl', 'gf', 'gd', 'gds', 'glog', 'gloga'
-    'cat', 'grep', 'find'
-    'which', 'whereis', 'touch', 'mkcd', 'head', 'tail', 'sdr'
+    'cat'
+    'which', 'whereis', 'touch', 'mkcd', 'head', 'tail'
     'export', 'env', 'open', 'df', 'Update-Path'
 )
 
-Export-ModuleMember -Function $publicFunctions -Alias 'xdg-open', 'refreshenv', 'vim'
+Export-ModuleMember -Function $publicFunctions -Alias 'grep', 'find', 'g', 'xdg-open', 'refreshenv', 'vim'

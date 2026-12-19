@@ -56,43 +56,67 @@ function Resolve-MiseNodeCli {
     }
 }
 
-function Invoke-NodeCli {
-    param(
-        [Parameter(Mandatory)][string] $CliName,
-        [Parameter(Mandatory)][bool] $UseJobRunner,
-        [AllowEmptyCollection()][string[]] $Arguments = @()
-    )
+function Test-NpmRunCommand {
+    param([string[]] $Tokens)
 
-    $resolved = Resolve-MiseNodeCli -CliName $CliName
-    $cliArguments = [string[]]($resolved.Arguments + $Arguments)
-    $oldScriptShell = $env:npm_config_script_shell
-    $oldPathConversion = $env:MSYS_NO_PATHCONV
-    try {
-        $scriptShell = Resolve-NodeScriptShell
-        if ($scriptShell) {
-            $env:npm_config_script_shell = $scriptShell
-            $env:MSYS_NO_PATHCONV = '1'
+    # Inspect only the global option prefix. A package, option value or script
+    # argument named "run" must not reclassify another npm command.
+    for ($i = 0; $i -lt $Tokens.Count; $i++) {
+        $token = $Tokens[$i]
+        if ($token -eq '--') {
+            return $i + 1 -lt $Tokens.Count -and $Tokens[$i + 1] -in 'run', 'run-script'
         }
-        if ($UseJobRunner) {
-            Invoke-JobProcess -FilePath $resolved.Mise -ArgumentList $cliArguments
-        }
-        else {
-            & $resolved.Mise @cliArguments
+        if (-not $token.StartsWith('-')) { return $token -in 'run', 'run-script' }
+        # --key=value is self-contained. Skip separate values for common npm
+        # options, including repeated workspace selectors.
+        if ($token -in @(
+            '-w', '--workspace', '--prefix', '--registry', '--scope', '--cache',
+            '--userconfig', '--globalconfig', '--loglevel', '--logs-dir',
+            '--script-shell', '--node-options', '--omit', '--include', '--tag',
+            '--proxy', '--https-proxy', '--cafile', '--access', '--otp'
+        )) {
+            $i++
         }
     }
-    finally {
-        if ($null -eq $oldScriptShell) { Remove-Item Env:npm_config_script_shell -ErrorAction SilentlyContinue }
-        else { $env:npm_config_script_shell = $oldScriptShell }
-        if ($null -eq $oldPathConversion) { Remove-Item Env:MSYS_NO_PATHCONV -ErrorAction SilentlyContinue }
-        else { $env:MSYS_NO_PATHCONV = $oldPathConversion }
+    return $false
+}
+
+# A shared steppable proxy keeps stdin and native failure status intact without
+# interpreting CLI flags as PowerShell common parameters.
+foreach ($cli in 'npm', 'npx') {
+    Set-Item "Function:$cli" {
+        begin {
+            $pipeline = $scriptShell = $null
+            $name = $MyInvocation.MyCommand.Name
+            $useJobRunner = $name -eq 'npx' -or (Test-NpmRunCommand -Tokens $args)
+            $resolved = Resolve-MiseNodeCli -CliName "$name-cli.js"
+            $cliArguments = [string[]]($resolved.Arguments + $args)
+            $oldScriptShell = $env:npm_config_script_shell
+            $oldPathConversion = $env:MSYS_NO_PATHCONV
+            $scriptShell = Resolve-NodeScriptShell
+            if ($scriptShell) {
+                $env:npm_config_script_shell = $scriptShell
+                $env:MSYS_NO_PATHCONV = '1'
+            }
+            $invoke = if ($useJobRunner) {
+                { Invoke-JobProcess -FilePath $resolved.Mise -ArgumentList $cliArguments }
+            }
+            else {
+                { & $resolved.Mise @cliArguments }
+            }
+            $pipeline = $invoke.GetSteppablePipeline($MyInvocation.CommandOrigin)
+            $pipeline.Begin($MyInvocation.ExpectingInput, $ExecutionContext)
+        }
+        process { $pipeline.Process($_) }
+        end { $pipeline.End() }
+        clean {
+            try { if ($pipeline) { $pipeline.Clean() } }
+            finally {
+                if ($scriptShell) {
+                    $env:npm_config_script_shell = $oldScriptShell
+                    $env:MSYS_NO_PATHCONV = $oldPathConversion
+                }
+            }
+        }
     }
-}
-
-function npm {
-    $useJobRunner = $args.Count -gt 0 -and $args[0] -in 'run', 'run-script'
-    Invoke-NodeCli -CliName 'npm-cli.js' -UseJobRunner $useJobRunner -Arguments ([string[]]$args)
-}
-
-function npx {
-    Invoke-NodeCli -CliName 'npx-cli.js' -UseJobRunner $true -Arguments ([string[]]$args)
 }

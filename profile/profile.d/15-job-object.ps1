@@ -38,32 +38,49 @@ function Invoke-JobProcess {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory, Position = 0)][string] $FilePath,
-        [Parameter(Position = 1, ValueFromRemainingArguments)][AllowEmptyCollection()][string[]] $ArgumentList = @()
+        [Parameter(Position = 1, ValueFromRemainingArguments)][AllowEmptyCollection()][string[]] $ArgumentList = @(),
+        [Parameter(ValueFromPipeline)] $InputObject
     )
 
-    $command = Resolve-PwshNativeCommand -Name $FilePath
-    $target = $command.Source
-    $targetArguments = @($ArgumentList)
-    if ($command.CommandType -eq 'ExternalScript') {
-        $targetArguments = @('-NoLogo', '-NoProfile', '-File', $target) + $targetArguments
-        $target = (Resolve-PwshNativeCommand -Name 'pwsh').Source
-    }
+    begin {
+        $pipeline = $null
+        $command = Resolve-PwshNativeCommand -Name $FilePath
+        $target = $command.Source
+        $targetArguments = @($ArgumentList)
+        if ($command.CommandType -eq 'ExternalScript') {
+            $targetArguments = @('-NoLogo', '-NoProfile', '-File', $target) + $targetArguments
+            $target = (Resolve-PwshNativeCommand -Name 'pwsh').Source
+        }
 
-    $location = Get-Location
-    if ($location.Provider.Name -ne 'FileSystem') {
-        throw 'Invoke-JobProcess requires a FileSystem working directory.'
-    }
+        $location = Get-Location
+        if ($location.Provider.Name -ne 'FileSystem') {
+            throw 'Invoke-JobProcess requires a FileSystem working directory.'
+        }
 
-    $runner = $script:State.JobRunner.Executable
-    if (-not [System.IO.File]::Exists($runner)) {
-        throw "jrun executable not found: $runner. Run scripts\install.ps1 to build and install it."
+        $runner = $script:State.JobRunner.Executable
+        if (-not [System.IO.File]::Exists($runner)) {
+            throw "jrun executable not found: $runner. Run scripts\install.ps1 to build and install it."
+        }
+        $pipeline = { & $runner $target @targetArguments }.GetSteppablePipeline($MyInvocation.CommandOrigin)
+        $pipeline.Begin($MyInvocation.ExpectingInput, $ExecutionContext)
     }
-    & $runner $target @targetArguments
+    process { $pipeline.Process($InputObject) }
+    end { $pipeline.End() }
+    clean { if ($pipeline) { $pipeline.Clean() } }
 }
 
 function jrun {
-    if ($args.Count -eq 0) { throw 'usage: jrun <command> [arguments]' }
-    $command = [string]$args[0]
-    $arguments = if ($args.Count -gt 1) { [string[]]$args[1..($args.Count - 1)] } else { @() }
-    Invoke-JobProcess -FilePath $command -ArgumentList $arguments
+    begin {
+        $pipeline = $null
+        if ($args.Count -eq 0) { throw 'usage: jrun <command> [arguments]' }
+        $command = [string]$args[0]
+        $arguments = [string[]]@($args | Select-Object -Skip 1)
+        $pipeline = {
+            Invoke-JobProcess -FilePath $command -ArgumentList $arguments
+        }.GetSteppablePipeline($MyInvocation.CommandOrigin)
+        $pipeline.Begin($MyInvocation.ExpectingInput, $ExecutionContext)
+    }
+    process { $pipeline.Process($_) }
+    end { $pipeline.End() }
+    clean { if ($pipeline) { $pipeline.Clean() } }
 }
